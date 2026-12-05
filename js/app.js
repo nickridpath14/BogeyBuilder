@@ -1,5 +1,5 @@
 import { supabase, getHoleDims } from './config.js';
-import { initAuthUI, isMfaVerified } from './auth.js';
+import { initAuthUI, checkInitialSession, isMfaVerified } from './auth.js';
 import { GolfGame } from './game.js';
 import { CourseBuilder } from './builder.js';
 import { getLocalOfficialCourses } from './officialCourses.js';
@@ -30,7 +30,9 @@ const views = {
 };
 
 function showView(name) {
-  Object.entries(views).forEach(([k, el]) => el.classList.toggle('hidden', k !== name));
+  Object.entries(views).forEach(([k, el]) => {
+    if (el) el.classList.toggle('hidden', k !== name);
+  });
   if (name !== 'play') game.stop();
 }
 
@@ -39,96 +41,120 @@ const game = new GolfGame(document.getElementById('game-canvas'), handleHoleComp
 const builder = new CourseBuilder(document.getElementById('builder-canvas'));
 initGolferUI();
 
-// Check session and initialize UI when page loads
-supabase.auth.getSession().then(({ data }) => {
-  const user = data?.session?.user;
-  
-  if (user) {
-    // Already authenticated - setup logged-in state
-    currentUser = user;
-    isMfaVerified = true;
-    
-    syncGolferForUser(user);
-    showView('browser');
-    
-    const headerNav = document.getElementById('header-nav');
-    if (headerNav) {
-      headerNav.classList.remove('hidden');
-      headerNav.classList.add('flex');
-      document.getElementById('user-email-label').textContent = user.email;
-    }
-  } else {
-    // Not authenticated - show login UI
-    syncGolferForUser(null);
-    
-    const headerNav = document.getElementById('header-nav');
-    if (headerNav) {
-      headerNav.classList.add('hidden');
-      headerNav.classList.remove('flex');
-    }
-    
-    showView('auth');
-  }
-});
-
-// Initialize Auth UI handlers (event listeners for buttons)
-initAuthUI((user) => {
-  console.log('Auth callback triggered with user:', !!user);
+async function applyAuthState(user) {
   currentUser = user;
   const headerNav = document.getElementById('header-nav');
 
   if (user && isMfaVerified) {
     syncGolferForUser(user);
-    headerNav.classList.remove('hidden');
-    headerNav.classList.add('flex');
-    document.getElementById('user-email-label').textContent = user.email;
+    if (headerNav) {
+      headerNav.classList.remove('hidden');
+      headerNav.classList.add('flex');
+      const emailLabel = document.getElementById('user-email-label');
+      if (emailLabel) emailLabel.textContent = user.email;
+    }
     showView('browser');
     await syncScoresForUser(user, () => {
-      if (!views.browser.classList.contains('hidden')) loadCourses();
+      if (views.browser && !views.browser.classList.contains('hidden')) loadCourses();
     });
     loadCourses();
   } else {
-    console.log('No authenticated user from auth callback');
     syncGolferForUser(null);
     await syncScoresForUser(null);
-    headerNav.classList.add('hidden');
-    headerNav.classList.remove('flex');
-    document.getElementById('course-preview-modal').classList.add('hidden');
-    document.getElementById('golfer-modal').classList.add('hidden');
-    document.getElementById('official-courses-grid').innerHTML = '';
-    document.getElementById('community-courses-grid').innerHTML = '';
+    if (headerNav) {
+      headerNav.classList.add('hidden');
+      headerNav.classList.remove('flex');
+    }
+    document.getElementById('course-preview-modal')?.classList.add('hidden');
+    document.getElementById('golfer-modal')?.classList.add('hidden');
+    const officialGrid = document.getElementById('official-courses-grid');
+    const communityGrid = document.getElementById('community-courses-grid');
+    if (officialGrid) officialGrid.innerHTML = '';
+    if (communityGrid) communityGrid.innerHTML = '';
+    document.getElementById('auth-card')?.classList.remove('hidden');
     showView('auth');
   }
+}
+
+// Initialize Auth UI handlers (event listeners for buttons)
+initAuthUI((user) => {
+  console.log('Auth callback triggered with user:', !!user);
+  void applyAuthState(user);
 });
 
-// Navigation Buttons
-document.getElementById('nav-courses').onclick = () => {
-  if (!requireAuth()) return;
-  showView('browser');
-  loadCourses();
-};
-document.getElementById('nav-builder').onclick = () => {
-  if (!requireAuth()) return;
-  showView('builder');
-};
-document.getElementById('nav-play-courses').onclick = () => {
-  if (!requireAuth()) return;
-  if (views.play.classList.contains('hidden')) {
-    showView('play');
+// Logout handler if button exists
+const btnLogout = document.getElementById('btn-logout');
+if (btnLogout) {
+  btnLogout.onclick = async () => {
+    await supabase.auth.signOut();
+    await applyAuthState(null);
+  };
+}
+
+// Check session and initialize UI when page loads
+(async () => {
+  const session = await checkInitialSession();
+  if (session?.user) {
+    await applyAuthState(session.user);
+  } else {
+    await applyAuthState(null);
   }
-};
-document.getElementById('back-to-home').onclick = () => {
-  // go back to courses view from play or builder
-};
-document.getElementById('btn-create-course').onclick = () => {
-  showView('builder');
-};
+})();
+
+// Navigation Buttons
+const navCourses = document.getElementById('nav-courses');
+if (navCourses) {
+  navCourses.onclick = () => {
+    if (!requireAuth()) return;
+    showView('browser');
+    loadCourses();
+  };
+}
+
+const navBuilder = document.getElementById('nav-builder');
+if (navBuilder) {
+  navBuilder.onclick = () => {
+    if (!requireAuth()) return;
+    showView('builder');
+  };
+}
+
+const navPlayCourses = document.getElementById('nav-play-courses');
+if (navPlayCourses) {
+  navPlayCourses.onclick = () => {
+    if (!requireAuth()) return;
+    if (views.play && views.play.classList.contains('hidden')) {
+      showView('play');
+    }
+  };
+}
+
+const backToHome = document.getElementById('back-to-home');
+if (backToHome) {
+  backToHome.onclick = () => {
+    if (!requireAuth()) return;
+    showView('browser');
+    loadCourses();
+  };
+}
+
+const btnCreateCourse = document.getElementById('btn-create-course');
+if (btnCreateCourse) {
+  btnCreateCourse.onclick = () => {
+    if (!requireAuth()) return;
+    showView('builder');
+  };
+}
 
 // Navigation Buttons - Helper Functions
 function requireAuth() {
   if (isAuthenticated()) return true;
-  document.getElementById('header-nav').classList.add('hidden');
-  document.getElementById('header-nav').classList.remove('flex');
+  const headerNav = document.getElementById('header-nav');
+  if (headerNav) {
+    headerNav.classList.add('hidden');
+    headerNav.classList.remove('flex');
+  }
+  document.getElementById('auth-card')?.classList.remove('hidden');
   showView('auth');
   return false;
 }
@@ -143,7 +169,8 @@ window.handleHoleComplete = async (score, round) => {
     const holeBest = await getHoleBest(activeCourse.id, activeHoles[activeHoleIdx], currentUser.email);
     if (holeBest <= score) {
       const result = await recordHoleBest(activeCourse.id, activeHoles[activeHoleIdx], score, currentUser.email);
-      document.getElementById('btn-back').disabled = false;
+      const btnBack = document.getElementById('btn-back');
+      if (btnBack) btnBack.disabled = false;
       showResult(score, holeBest, result, async () => {
         roundStrokes.push({ course: 'custom', strokes: 0 });
         returnToBuilderAfterTest = true;
@@ -185,7 +212,6 @@ function loadCourses() {
       if (!requireAuth()) return;
       activeCourse = official;
       showView('play');
-      const canvas = document.getElementById('game-canvas');
       buildTerrainCache();
       renderHoleScene(activeHoles[activeHoleIdx]);
     };
@@ -205,10 +231,4 @@ function loadCourses() {
     clearGrid();
     courses.forEach(addCourse);
   }
-}
-
-function getLocalOfficialCourses() {
-  return [
-    // Add your official courses here
-  ];
 }
